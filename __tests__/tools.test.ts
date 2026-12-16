@@ -248,8 +248,31 @@ describe('Tools tests', () => {
     }
   );
 
+  it('hoists one PIE dependency for tools that declare it', async () => {
+    const configs = {first: {requires_pie: true}, second: {requires_pie: true}};
+    const input = ['first:1.0.0', 'second'];
+    expect(await tools.filterList(input, configs)).toEqual([
+      'composer',
+      'pie',
+      ...input
+    ]);
+    expect(await tools.filterList([...input, 'pie:1.6.4'], configs)).toEqual([
+      'composer',
+      'pie:1.6.4',
+      ...input
+    ]);
+  });
+
   it.each`
     input_list                                          | filtered_list
+    ${'a, phpstan'}                                     | ${'composer, pie, a, phpstan'}
+    ${'a, pie, b, composer:2'}                          | ${'composer:2, pie, a, b'}
+    ${'phpstan, pie:1.6.4, phpstan:2.4.0'}              | ${'composer, pie:1.6.4, phpstan, phpstan:2.4.0'}
+    ${'pie:1.6.4@sha256:bad, phpstan'}                  | ${'composer, pie:1.6.4@sha256:bad, phpstan'}
+    ${'phpstan, pie:1.6.4, pie'}                        | ${'composer, pie:1.6.4, phpstan'}
+    ${'phpstan, pie:1.6.4@sha256:' + 'a'.repeat(64)}    | ${'composer, pie:1.6.4@sha256:' + 'a'.repeat(64) + ', phpstan'}
+    ${'composer:unknown, a'}                            | ${'composer, a'}
+    ${'vendor/phpstan, vendor/pie, phpstan-pro'}        | ${'composer, vendor/phpstan, vendor/pie, phpstan-pro'}
     ${'a, b'}                                           | ${'composer, a, b'}
     ${'a, b, composer'}                                 | ${'composer, a, b'}
     ${'a, b, composer:1.2.3'}                           | ${'composer:1.2.3, a, b'}
@@ -383,52 +406,21 @@ describe('Tools tests', () => {
 
   it.each`
     release               | resolved
-    ${'phpstan'}          | ${'latest/download'}
-    ${'phpstan:0.12.68'}  | ${'download/0.12.68'}
-    ${'phpstan:^0.12.68'} | ${'download/0.12.68'}
-    ${'phpstan:0.12'}     | ${'download/1.2.3'}
-    ${'phpstan:0.12.x'}   | ${'download/1.2.3'}
-    ${'phpstan:0.12.*'}   | ${'download/1.2.3'}
-  `(
-    'resolving PHPStan PHAR fallback for $release',
-    async ({release, resolved}) => {
-      unsetComposerAuthEnv();
-      for (const os of ['linux', 'darwin', 'win32']) {
-        const data = await tools.getData(release, '8.0', os);
-        const script = await tools.addPackage(data);
-        expect(script).toContain(
-          'scoped https://github.com/phpstan/phpstan/releases/' +
-            resolved +
-            '/phpstan.phar "-V"'
-        );
-        expect(data.type).toBe('composer');
-        expect(data.release).toContain('phpstan');
-      }
-    }
-  );
-
-  it('keeps Composer available when the fallback version lookup fails', async () => {
-    process.env['GITHUB_TOKEN'] = 'invalid_token';
-    const data = await tools.getData('phpstan:0.12', '8.0', 'linux');
-    expect(await tools.addPackage(data)).toBe(
-      'add_composer_tool phpstan "phpstan:0.12.*" phpstan/ scoped'
-    );
+    ${'phpstan'}          | ${'latest'}
+    ${'phpstan:0.12.68'}  | ${'0.12.68'}
+    ${'phpstan:^0.12.68'} | ${'0.12.68'}
+    ${'phpstan:0.12'}     | ${'1.2.3'}
+    ${'phpstan:0.12.x'}   | ${'1.2.3'}
+    ${'phpstan:0.12.*'}   | ${'1.2.3'}
+  `('resolving PHPStan version for $release', async ({release, resolved}) => {
     unsetComposerAuthEnv();
-  });
-
-  it('uses fallback settings independently of the Composer repository', async () => {
-    const data = await tools.getData('vendor/tool:1.2.3', '8.0', 'linux', {
-      fallback: {
-        type: 'phar',
-        repository: 'releases/tool',
-        domain: 'https://example.com',
-        extension: '.phar',
-        version_prefix: 'v'
-      }
-    });
-    expect(await tools.addPackage(data)).toBe(
-      'add_composer_tool tool tool:1.2.3 vendor/ global https://example.com/releases/tool/v1.2.3/tool.phar ""'
-    );
+    for (const os of ['linux', 'darwin', 'win32']) {
+      const data = await tools.getData(release, '8.0', os);
+      expect(data.type).toBe('phar');
+      expect(data.requires_pie).toBe(true);
+      expect(data.version).toBe(resolved);
+      expect(data.release).toContain('phpstan');
+    }
   });
 
   it.each`
@@ -688,7 +680,7 @@ describe('Tools tests', () => {
         'add_tool https://github.com/humbug/php-scoper/releases/latest/download/php-scoper.phar php-scoper "--version"',
         'add_tool https://github.com/phpDocumentor/phpDocumentor/releases/latest/download/phpDocumentor.phar phpDocumentor "--version"',
         'add_composer_tool phplint phplint overtrue/',
-        'add_composer_tool phpstan phpstan phpstan/ scoped',
+        'add_tool_with_pie https://github.com/phpstan/phpstan/releases/latest/download/phpstan.phar phpstan "-V" latest',
         'add_tool https://phar.phpunit.de/phpunit-7.4.0.phar,https://phar.phpunit.de/phpunit-7.phar phpunit "--version"',
         'add_pecl',
         'add_tool https://www.phing.info/get/phing-latest.phar phing "-v"',
@@ -717,7 +709,7 @@ describe('Tools tests', () => {
 
   it.each([
     [
-      'backward-compatibility-check, behat, blackfire, blackfire-player, churn, composer-dependency-analyser, composer-normalize, composer-require-checker, composer-unused, cpx:2.0.0, cs2pr:1.2.3, ecs, flex, grpc_php_plugin:1.2.3, infection, laravel-cloud, mago:0.26.1, name-collision-detector, phan, phan:1.2.3, phing:1.2.3, phinx, phive:1.2.3, php-config, phpcbf, phpcpd, phpcs, phpdoc, phpize, phpmd, phpspec, phpunit-bridge:5.6, phpunit-polyfills:1.0.1, protoc:v1.2.3, psalm, rector, symfony-cli, upsun-cli:5.16.0, vapor-cli, wp-cli, pie',
+      'backward-compatibility-check, behat, blackfire, blackfire-player, churn, composer-dependency-analyser, composer-normalize, composer-require-checker, composer-unused, cpx:2.0.0, cs2pr:1.2.3, ecs, flex, grpc_php_plugin:1.2.3, infection, laravel-cloud, mago:0.26.1, name-collision-detector, phan, phan:1.2.3, phing:1.2.3, phinx, phive:1.2.3, php-config, phpcbf, phpcpd, phpcs, phpdoc, phpize, phpmd, phpspec, phpstan:*, phpunit-bridge:5.6, phpunit-polyfills:1.0.1, protoc:v1.2.3, psalm, rector, symfony-cli, upsun-cli:5.16.0, vapor-cli, wp-cli, pie',
       [
         'add_tool https://github.com/shivammathur/composer-cache/releases/latest/download/composer-7.4-stable.phar,https://artifacts.setup-php.com/composer/composer-7.4-stable.phar,https://dl.cloudsmith.io/public/shivammathur/composer-cache/raw/files/composer-7.4-stable.phar,https://getcomposer.org/composer-stable.phar composer',
         'add_composer_tool behat behat behat/ scoped',
@@ -749,6 +741,7 @@ describe('Tools tests', () => {
         'add_devtools phpize',
         'add_tool https://github.com/phpmd/phpmd/releases/latest/download/phpmd.phar phpmd "--version"',
         'add_tool https://github.com/phpspec/phpspec/releases/latest/download/phpspec.phar phpspec "-V"',
+        'add_tool_with_pie https://github.com/phpstan/phpstan/releases/latest/download/phpstan.phar phpstan "-V" latest',
         'add_composer_tool phpunit-bridge "phpunit-bridge:5.6.*" symfony/ global',
         'add_composer_tool phpunit-polyfills phpunit-polyfills:1.0.1 yoast/ global',
         'add_protoc 1.2.3',
@@ -870,10 +863,13 @@ describe('Tools tests', () => {
     ${'phpunit:9.5.0@sha256:' + 'a'.repeat(64)}   | ${'linux'}  | ${'add_tool https://phar.phpunit.de/phpunit-9.5.0.phar,https://phar.phpunit.de/phpunit-9.phar phpunit "--version" sha256:' + 'a'.repeat(64)}
     ${'phpunit:9.5.0@sha256:' + 'a'.repeat(64)}   | ${'win32'}  | ${'Add-Tool https://phar.phpunit.de/phpunit-9.5.0.phar,https://phar.phpunit.de/phpunit-9.phar phpunit "--version" sha256:' + 'a'.repeat(64)}
     ${'composer:2.9.8@sha256:' + 'b'.repeat(64)}  | ${'linux'}  | ${'composer 2.9.8 sha256:' + 'b'.repeat(64)}
+    ${'phpstan:2.1.31@sha256:' + 'a'.repeat(64)}  | ${'linux'}  | ${'add_tool_with_pie https://github.com/phpstan/phpstan/releases/download/2.1.31/phpstan.phar phpstan "-V" 2.1.31 sha256:' + 'a'.repeat(64)}
+    ${'phpstan:2.1.31@sha512:' + 'b'.repeat(128)} | ${'win32'}  | ${'Add-ToolWithPie https://github.com/phpstan/phpstan/releases/download/2.1.31/phpstan.phar phpstan "-V" 2.1.31 sha512:' + 'b'.repeat(128)}
     ${'cs2pr:1.2.3@sha256:' + 'd'.repeat(64)}     | ${'linux'}  | ${'add_tool https://github.com/staabm/annotate-pull-request-from-checkstyle/releases/download/1.2.3/cs2pr cs2pr "-V" sha256:' + 'd'.repeat(64)}
     ${'deployer:7.5.12@sha256:' + 'e'.repeat(64)} | ${'linux'}  | ${'add_tool https://github.com/deployphp/deployer/releases/download/v7.5.12/deployer.phar,https://deployer.org/releases/v7.5.12/deployer.phar deployer "-V" sha256:' + 'e'.repeat(64)}
     ${'phive:0.15.3@sha512:' + 'c'.repeat(128)}   | ${'darwin'} | ${'add_tool https://github.com/phar-io/phive/releases/download/0.15.3/phive-0.15.3.phar phive "status" sha512:' + 'c'.repeat(128)}
     ${'phinx:1.2.3@sha256:' + 'a'.repeat(64)}     | ${'linux'}  | ${'add_log "$cross" "phinx" "Checksum verification is not supported for phinx"'}
+    ${'mago:1.2.3@sha256:' + 'a'.repeat(64)}      | ${'linux'}  | ${'add_log "$cross" "mago" "Checksum verification is not supported for mago"'}
     ${'pecl:1.2.3@sha256:' + 'a'.repeat(64)}      | ${'linux'}  | ${'add_log "$cross" "pecl" "Checksum verification is not supported for pecl"'}
     ${'phpunit:9.5.0@sha256:invalid'}             | ${'linux'}  | ${'add_log "$cross" "phpunit" "Invalid sha256 checksum, expected 64 hexadecimal characters"'}
     ${'composer:2.9.8@SHA256:' + 'b'.repeat(64)}  | ${'linux'}  | ${'composer 2.9.8 sha256:' + 'b'.repeat(64)}

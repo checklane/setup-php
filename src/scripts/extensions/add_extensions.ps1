@@ -85,6 +85,28 @@ Function Add-ExtensionFromGithub {
   }
 }
 
+# Install a prebuilt extension with PIE and enable it for the selected PHP.
+Function Add-PieExtension {
+  Param ([string] $extension, [string] $package)
+  if (-not $pie_path) { throw 'PIE was not installed' }
+  $pie_args = @('install', $package, '--no-interaction', '--skip-enable-extension', '--no-build-tools-check', '--no-system-dependencies-check',
+    "--with-php-path=$php_dir\php.exe", '--suppress-download-url-method=composer-default',
+    '--suppress-download-url-method=pre-packaged-source', '--make-parallel-jobs=1')
+  # Skip VCS version detection for PIE's own project and system library scans for prebuilt DLLs.
+  $previous = $env:COMPOSER_ROOT_VERSION, $env:PKG_CONFIG_LIBDIR, $env:PKG_CONFIG_PATH
+  try {
+    $env:COMPOSER_ROOT_VERSION, $env:PKG_CONFIG_LIBDIR, $env:PKG_CONFIG_PATH = '1.0.0', $php_dir, $null
+    & "$php_dir\php.exe" $pie_path @pie_args
+    if ($LASTEXITCODE -ne 0) { throw "Could not install $package using PIE" }
+  } finally {
+    $env:COMPOSER_ROOT_VERSION, $env:PKG_CONFIG_LIBDIR, $env:PKG_CONFIG_PATH = $previous
+  }
+  Enable-PhpExtension -Extension $extension -Path $php_dir
+  & "$php_dir\php.exe" -r 'exit(extension_loaded($argv[1]) ? 0 : 1);' -- $extension
+  if ($LASTEXITCODE -ne 0) { throw "Could not load $extension" }
+  Add-Log $tick $extension 'Installed and enabled'
+}
+
 # Function to add PHP extensions.
 Function Add-Extension {
   Param (
@@ -115,8 +137,14 @@ Function Add-Extension {
     if(-not $cached) {
       $extension_info = Get-PhpExtension -Path $php_dir | Where-Object { $_.Name -eq $extension -or $_.Handle -eq $extension }
     }
+    # Bundled DLLs follow PHP's version or have no version on PHP 5.
+    $bundled = $null -ne $extension_info -and (
+      $extension_info.State -eq 'Builtin' -or $extension_info.Version -eq $installed.FullVersion -or
+      ($version -like '5.*' -and !$extension_info.Version)
+    )
+    $replace = !$bundled -and ($minimum_stability_requested -or ($extension_version -ne '' -and $extension_info.Version -ne $extension_version))
     # Only suppress startup errors while probing a cached DLL or replacing an installed DLL.
-    if($cached -or (($minimum_stability_requested -or ($extension_version -ne '' -and $extension_info.Version -ne $extension_version)) -and (Test-Path "$ext_dir\php_$extension.dll"))) {
+    if($cached -or ($replace -and (Test-Path "$ext_dir\php_$extension.dll"))) {
       $startup_errors = Get-PhpIniKey -Key display_startup_errors -Path "$php_dir\php.ini"
       if($startup_errors -notmatch '^(0|off|false|no)$') {
         $restore_startup_errors = $true
@@ -148,7 +176,7 @@ Function Add-Extension {
       Remove-Item "$ext_dir\php_$extension.dll" -Force
       $extension_info = $null
     }
-    if ($null -ne $extension_info -and ($extension_info.State -eq 'Builtin' -or (-not $minimum_stability_requested -and ($extension_version -eq '' -or $extension_info.Version -eq $extension_version)))) {
+    if ($null -ne $extension_info -and !$replace) {
       switch ($extension_info.State) {
         'Builtin' {
           Add-Log $tick $extension "Enabled"
@@ -170,6 +198,9 @@ Function Add-Extension {
         if ($version -match '8.[1-4]' -and $stability -eq 'stable') {
           $minimumStability = 'snapshot'
         }
+        if ($extension -eq 'msgpack' -and $version -match '^5\.[3-6]$' -and -not $PSBoundParameters.ContainsKey('stability')) {
+          $minimumStability = 'beta'
+        }
         $maximumStability = if ($extension_version -eq '') { 'stable' } else { $stability }
 
         $params = @{ Extension = $extension; MinimumStability = $minimumStability; MaximumStability = $maximumStability; Path = $php_dir; AdditionalFilesPath = $deps_dir; NoDependencies = $true }
@@ -189,7 +220,7 @@ Function Add-Extension {
       }
       Add-Log $tick $extension "Installed and enabled"
     }
-    if($extension_version -ne '' -and (Test-Path "$ext_dir\php_$extension.dll")) {
+    if(!$bundled -and $extension_version -ne '' -and (Test-Path "$ext_dir\php_$extension.dll")) {
       Copy-Item "$ext_dir\php_$extension.dll" "$ext_dir\$extension-$extension_version" -Force
     }
   } catch {

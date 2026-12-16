@@ -20,8 +20,6 @@ Function Step-Log($message) {
 Function Add-Log($mark, $subject, $message) {
   if ($mark -eq $tick) {
     printf "\033[32;1m%s \033[0m\033[34;1m%s \033[0m\033[90;1m%s \033[0m\n" $mark $subject $message
-  } elseif ($mark -eq "!") {
-    printf "\033[33;1m%s \033[0m\033[34;1m%s \033[0m\033[90;1m%s \033[0m\n" $mark $subject $message
   } else {
     printf "\033[31;1m%s \033[0m\033[34;1m%s \033[0m\033[90;1m%s \033[0m\n" $mark $subject $message
     if($env:fail_fast -eq 'true') {
@@ -431,7 +429,6 @@ $extra_version = ""
 if($version -eq 'pre') {
   if($null -ne $installed) {
     $version = $installed.MajorMinorVersion
-    $env:update = 'false'
   } else {
     Add-Log $cross "PHP" "No pre-installed PHP version found"
     Write-Error "No pre-installed PHP version found" -ErrorAction Stop
@@ -454,7 +451,7 @@ if ($null -eq $installed -or -not("$($installed.Version).".StartsWith(($version 
     Add-PhpConfig
   } catch { }
 } else {
-  if($env:update -eq 'true') {
+  if($env:update -ne 'false' -or $env:DEBUG -eq 'true' -or $ts) {
     Update-Php $php_dir >$null 2>&1
     $status = "Updated to"
   } else {

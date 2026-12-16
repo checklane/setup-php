@@ -8,6 +8,7 @@ describe('Extension tests', () => {
     ${':intl'}                                   | ${'7.4'} | ${'Disable-Extension intl'}
     ${'ast-beta'}                                | ${'7.4'} | ${'Add-Extension ast beta'}
     ${'blackfire'}                               | ${'7.3'} | ${'Add-Blackfire blackfire'}
+    ${'blackfire'}                               | ${'8.6'} | ${'Add-Blackfire blackfire'}
     ${'blackfire-1.31.0'}                        | ${'7.3'} | ${'Add-Blackfire blackfire-1.31.0'}
     ${'grpc-1.2.3'}                              | ${'7.4'} | ${'Add-Extension grpc stable 1.2.3'}
     ${'inotify-1.2.3alpha2'}                     | ${'7.4'} | ${'Add-Extension inotify alpha 1.2.3'}
@@ -22,6 +23,10 @@ describe('Extension tests', () => {
     ${'pdo_ibm'}                                 | ${'7.4'} | ${'Add-Ibm pdo_ibm'}
     ${'pecl_http'}                               | ${'7.4'} | ${'Add-Http'}
     ${'http'}                                    | ${'8.5'} | ${'Add-Http'}
+    ${'http'}                                    | ${'8.6'} | ${'Add-Http http'}
+    ${'pecl_http'}                               | ${'8.6'} | ${'Add-Http pecl_http'}
+    ${'pecl_http-4.3.1'}                         | ${'8.6'} | ${'Add-Extension pecl_http stable 4.3.1'}
+    ${'http'}                                    | ${'8.7'} | ${'Add-Extension http'}
     ${'pdo_sqlsrv'}                              | ${'7.4'} | ${'Add-Sqlsrv pdo_sqlsrv'}
     ${'phalcon3'}                                | ${'7.2'} | ${'Add-Phalcon phalcon3'}
     ${'phalcon4'}                                | ${'7.4'} | ${'Add-Phalcon phalcon4'}
@@ -55,6 +60,7 @@ describe('Extension tests', () => {
     ${':intl'}                                   | ${'7.4'} | ${'disable_extension intl'}
     ${'ast-beta'}                                | ${'7.4'} | ${'add_unstable_extension ast beta extension'}
     ${'blackfire'}                               | ${'7.3'} | ${'add_blackfire blackfire'}
+    ${'blackfire'}                               | ${'8.6'} | ${'add_blackfire blackfire'}
     ${'blackfire-1.31.0'}                        | ${'7.3'} | ${'add_blackfire blackfire-1.31.0'}
     ${'couchbase'}                               | ${'7.4'} | ${'add_couchbase'}
     ${'gearman'}                                 | ${'5.6'} | ${'add_gearman'}
@@ -101,6 +107,7 @@ describe('Extension tests', () => {
     ${':intl'}                                   | ${'7.2'} | ${'disable_extension intl'}
     ${'ast-beta'}                                | ${'7.2'} | ${'add_unstable_extension ast beta extension'}
     ${'blackfire'}                               | ${'7.3'} | ${'add_blackfire blackfire'}
+    ${'blackfire'}                               | ${'8.6'} | ${'add_blackfire blackfire'}
     ${'blackfire-1.31.0'}                        | ${'7.3'} | ${'add_blackfire blackfire-1.31.0'}
     ${'couchbase'}                               | ${'5.6'} | ${'add_couchbase'}
     ${'does_not_exist'}                          | ${'7.2'} | ${'add_extension does_not_exist'}
