@@ -3,7 +3,7 @@ param (
   [ValidateNotNull()]
   [ValidateLength(1, [int]::MaxValue)]
   [string]
-  $version = '8.4',
+  $version = '8.6',
   [Parameter(Position = 1, Mandatory = $true)]
   [ValidateNotNull()]
   [ValidateLength(1, [int]::MaxValue)]
@@ -341,7 +341,7 @@ $php_manifest = $null
 $current_profile = "$env:TEMP\setup-php.ps1"
 $ProgressPreference = 'SilentlyContinue'
 $jit_versions = '8.[0-9]'
-$nightly_versions = '8.[6-9]'
+$nightly_versions = '8.[7-9]'
 $xdebug3_versions = "7.[2-4]|8.[0-9]"
 $enable_extensions = ('openssl', 'curl', 'mbstring')
 
@@ -429,7 +429,6 @@ $extra_version = ""
 if($version -eq 'pre') {
   if($null -ne $installed) {
     $version = $installed.MajorMinorVersion
-    $env:update = 'false'
   } else {
     Add-Log $cross "PHP" "No pre-installed PHP version found"
     Write-Error "No pre-installed PHP version found" -ErrorAction Stop
@@ -437,7 +436,7 @@ if($version -eq 'pre') {
 }
 if ($null -eq $installed -or -not("$($installed.Version).".StartsWith(($version -replace '^(\d+(\.\d+)*).*', '$1.'))) -or $ts -ne $installed.ThreadSafe) {
   if ($version -lt '7.0' -and ($null -eq (Get-Module -ListAvailable -Name VcRedist))) {
-    Install-PSPackage VcRedist VcRedist-main\VcRedist\VcRedist "$github/aaronparker/VcRedist/archive/main.zip" Get-VcList >$null 2>&1
+    Install-PSPackage VcRedist VcRedist-4.1.527\VcRedist\VcRedist "$github/aaronparker/VcRedist/archive/v4.1.527.zip" Get-VcList >$null 2>&1
   }
   try {
     if ($version -match $nightly_versions) {
@@ -452,7 +451,7 @@ if ($null -eq $installed -or -not("$($installed.Version).".StartsWith(($version 
     Add-PhpConfig
   } catch { }
 } else {
-  if($env:update -eq 'true') {
+  if($env:update -ne 'false' -or $env:DEBUG -eq 'true' -or $ts) {
     Update-Php $php_dir >$null 2>&1
     $status = "Updated to"
   } else {

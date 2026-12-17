@@ -1,9 +1,12 @@
+import {fileURLToPath} from 'url';
 import path from 'path';
 import fs from 'fs';
 import * as cv from 'compare-versions';
-import * as fetch from './fetch';
-import * as packagist from './packagist';
-import * as utils from './utils';
+import * as fetch from './fetch.js';
+import * as packagist from './packagist.js';
+import * as utils from './utils.js';
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Valid function names for custom tool handlers
@@ -45,6 +48,7 @@ export interface ToolData {
   type?: string;
   function?: ToolFunction;
   alias?: string;
+  requires_pie?: boolean;
   url: string;
   uri?: string;
   error?: string;
@@ -65,6 +69,7 @@ interface ToolConfig {
   type?: string;
   function?: ToolFunction;
   alias?: string;
+  requires_pie?: boolean;
   domain?: string;
   extension?: string;
   fetch_latest?: 'true' | 'false';
@@ -141,21 +146,13 @@ interface GitHubRef {
   };
 }
 
-/**
- * Deployer manifest entry
- */
-interface DeployerManifestEntry {
-  version: string;
-  url: string;
-}
-
 export function skipGitHubAuthForComposerVersion(version: string): boolean {
   if (!/^\d+\.\d+\.\d+(?:-[\w-]+)?$/.test(version)) {
     return false;
   }
   return fs
     .readFileSync(
-      path.join(__dirname, '../src/configs/composer-gh-auth-no-op'),
+      path.join(dirname, '../src/configs/composer-gh-auth-no-op'),
       'utf8'
     )
     .trim()
@@ -273,7 +270,7 @@ export async function getVersion(
   const composer_regex = /^composer:(stable|preview|snapshot|[12])$/;
   const constraint_regex = /[><=^~]+.*/;
   const major_minor_regex = /^\d+(\.\d+)?$/;
-  data.version = version.replace(/v?(\d)/, '$1').replace(/\.x/, '');
+  data.version = version.replace(/v?(\d)/, '$1').replace(/\.[x*]$/, '');
   switch (true) {
     case composer_regex.test(data.release):
     case semver_regex.test(data.version):
@@ -305,36 +302,51 @@ export async function getRelease(
     : data.tool;
 }
 
+function getToolConfigs(): Record<string, ToolConfig> {
+  const file = path.join(dirname, '../src/configs/tools.json');
+  const configs: Record<string, ToolConfig> = JSON.parse(
+    fs.readFileSync(file, 'utf8')
+  );
+  for (const [tool, config] of Object.entries(configs)) {
+    if (config.alias) configs[config.alias] ??= {...config, tool};
+  }
+  return configs;
+}
+
 /**
- * Function to add/move composer in the tools list
+ * Install Composer first and hoist PIE when requested or required by a tool.
  *
  * @param tools_list
+ * @param configs
  */
-export async function filterList(tools_list: string[]): Promise<string[]> {
+export async function filterList(
+  tools_list: string[],
+  configs = getToolConfigs()
+): Promise<string[]> {
   const regex_any = /^composer($|:.*)/;
   const regex_valid =
     /^composer:?($|preview$|snapshot$|v?\d+(\.\d+)?$|v?\d+\.\d+\.\d+[\w-]*$)/;
-  const matches: string[] = tools_list.filter(tool => {
-    const parsed = extractChecksum(tool);
-    return (
-      regex_valid.test(parsed.release) ||
-      (regex_any.test(parsed.release) &&
-        (parsed.checksum !== undefined || parsed.error !== undefined))
-    );
-  });
   let composer = 'composer';
-  tools_list = tools_list.filter(
-    tool => !regex_any.test(extractChecksum(tool).release)
-  );
-  switch (true) {
-    case matches[0] == undefined:
-      break;
-    default:
-      composer = matches.at(-1)!.replace(/v(\d\S*)/, '$1');
-      break;
-  }
-  tools_list.unshift(composer);
-  return tools_list;
+  let pie: string | undefined;
+  const tools = tools_list.filter(tool => {
+    const parsed = extractChecksum(tool.replace(/\s+/g, ''));
+    if (regex_any.test(parsed.release)) {
+      if (regex_valid.test(parsed.release) || parsed.checksum || parsed.error) {
+        composer = tool.replace(/v(\d\S*)/, '$1');
+      }
+      return false;
+    }
+    if (/^pie(:|$)/.test(parsed.release)) {
+      if (!pie || tool !== 'pie') pie = tool;
+      return false;
+    }
+    const name = parsed.release.split(':')[0];
+    if (!parsed.error && configs[name]?.requires_pie) {
+      pie ??= 'pie';
+    }
+    return true;
+  });
+  return pie ? [composer, pie, ...tools] : [composer, ...tools];
 }
 
 /**
@@ -401,6 +413,23 @@ export async function addArchive(data: ToolData): Promise<string> {
     (await utils.joins(data.url, data.tool, data.version_parameter)) +
     (data.checksum ? ' ' + data.checksum : '')
   );
+}
+
+/**
+ * Load the tool's compatibility and setup hooks for a PHAR that uses PIE.
+ */
+async function addToolWithPie(data: ToolData): Promise<string> {
+  const file = data.tool + (await utils.scriptExtension(data.os));
+  const src = path.join(dirname, '../src/scripts/tools', file);
+  const command = await utils.getCommand(data.os, 'tool_with_pie');
+  const args = [
+    data.url,
+    data.tool,
+    data.version_parameter,
+    data.version || 'latest'
+  ];
+  if (data.checksum) args.push(data.checksum);
+  return '. ' + utils.safeArg(src, data.os) + '\n' + command + args.join(' ');
 }
 
 /**
@@ -514,29 +543,17 @@ export async function addComposer(data: ToolData): Promise<string> {
  * @param data
  */
 export async function addDeployer(data: ToolData): Promise<string> {
-  if (data.version === 'latest') {
-    data.url = data.domain + '/deployer.phar';
-  } else {
-    const manifest = await fetch.fetch('https://deployer.org/manifest.json');
-    const version_data: Record<string, DeployerManifestEntry> = JSON.parse(
-      manifest.data
-    );
-    const version_key: string | undefined = Object.keys(version_data).find(
-      (key: string) => {
-        return version_data[key].version === data.version;
-      }
-    );
-    if (version_key) {
-      data.url = version_data[version_key].url;
-    } else {
-      return await utils.addLog(
-        '$cross',
-        'deployer',
-        'Version missing in deployer manifest',
-        data.os
-      );
-    }
-  }
+  const github_url = await getUrl({
+    ...data,
+    domain: data.github,
+    prefix: 'releases',
+    verb: 'download'
+  });
+  const source_url =
+    data.version === 'latest'
+      ? `${data.domain}/deployer.phar`
+      : `${data.domain}/releases/v${data.version}/deployer.phar`;
+  data.url = `${github_url},${source_url}`;
   return await addArchive(data);
 }
 
@@ -666,15 +683,14 @@ export async function addWPCLI(data: ToolData): Promise<string> {
  * @param release
  * @param php_version
  * @param os
+ * @param configs
  */
 export async function getData(
   release: string,
   php_version: string,
-  os: string
+  os: string,
+  configs = getToolConfigs()
 ): Promise<ToolData> {
-  const json_file_path = path.join(__dirname, '../src/configs/tools.json');
-  const json_file: string = fs.readFileSync(json_file_path, 'utf8');
-  const json_objects: Record<string, ToolConfig> = JSON.parse(json_file);
   release = release.replace(/\s+/g, '');
   const checksum_data = extractChecksum(release);
   release = checksum_data.release;
@@ -682,25 +698,16 @@ export async function getData(
   const tool = parts[0];
   const version = parts[1];
   let config: ToolConfig & {tool: string};
-  if (Object.hasOwn(json_objects, tool)) {
-    config = {...json_objects[tool], tool};
+  if (Object.hasOwn(configs, tool)) {
+    config = {tool, ...configs[tool]};
+  } else if (tool.includes('/')) {
+    config = {
+      tool: tool.split('/')[1],
+      repository: tool,
+      type: 'composer'
+    };
   } else {
-    const key: string | undefined = Object.keys(json_objects).find(
-      (key: string) => {
-        return json_objects[key].alias == tool;
-      }
-    );
-    if (key) {
-      config = {...json_objects[key], tool: key};
-    } else if (tool.includes('/')) {
-      config = {
-        tool: tool.split('/')[1],
-        repository: tool,
-        type: 'composer'
-      };
-    } else {
-      config = {tool};
-    }
+    config = {tool};
   }
   const github = 'https://github.com';
   const domain = config.domain ?? github;
@@ -727,6 +734,7 @@ export async function getData(
     packagist: config.packagist ?? config.repository ?? '',
     type: config.type,
     function: config.function,
+    requires_pie: config.requires_pie,
     alias: config.alias
   };
   data.checksum = checksum_data.checksum;
@@ -760,9 +768,6 @@ export const functionRecord: Record<
 /**
  * Function to check if a tool supports checksum verification
  *
- * Only tools downloaded as archives via add_tool support it, so composer
- * packages and tools set up using custom package scripts do not.
- *
  * @param data
  */
 export async function supportsChecksum(data: ToolData): Promise<boolean> {
@@ -794,9 +799,11 @@ export async function addTools(
   } else {
     script += await utils.stepLog('Setup Tools', os);
   }
-  const tools_list = await filterList(await utils.CSVArray(tools_csv));
-  await utils.asyncForEach(tools_list, async function (release: string) {
-    const data: ToolData = await getData(release, php_version, os);
+  const requested = await utils.CSVArray(tools_csv);
+  const configs = getToolConfigs();
+  const tools_list = await filterList(requested, configs);
+  for (const release of tools_list) {
+    const data = await getData(release, php_version, os, configs);
     script += '\n';
     switch (true) {
       case data.error !== undefined:
@@ -809,6 +816,15 @@ export async function addTools(
           'Checksum verification is not supported for ' + data.tool,
           data.os
         );
+        break;
+      case release === 'pie' && !requested.includes('pie'):
+        // Only an implicit dependency may fall back to the default PIE URL.
+        script +=
+          (os === 'win32' ? '$pie_url = ' : 'pie_url=') +
+          JSON.stringify(data.url);
+        break;
+      case 'phar' === data.type && data.requires_pie:
+        script += await addToolWithPie(data);
         break;
       case 'phar' === data.type:
         script += await addArchive(data);
@@ -847,7 +863,7 @@ export async function addTools(
         );
         break;
     }
-  });
+  }
 
   return script;
 }

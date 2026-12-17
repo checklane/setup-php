@@ -5,8 +5,9 @@ export curl_opts=(-sL)
 export old_versions="5.[3-5]"
 export jit_versions="8.[0-9]"
 export php_builder_versions="8.[3-9]"
-export nightly_versions="8.[6-9]"
+export nightly_versions="8.[7-9]"
 export xdebug3_versions="7.[2-4]|8.[0-9]"
+export no_asan_builds="5.[3-6]|7.[0-4]"
 export latest="releases/latest/download"
 export github="https://github.com/shivammathur"
 export jsdeliver="https://cdn.jsdelivr.net/gh/shivammathur"
@@ -65,10 +66,10 @@ check_builds_cache_runner() {
   local pid=$PPID executable
   while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
     executable="$(readlink -f "/proc/$pid/exe")" || return 1
-    if [[ "$executable" = */bin/Runner.Worker ]]; then
+    if [[ "$executable" = */bin/Runner.Worker || "$executable" = */bin/Runner.Worker.exe ]]; then
       jq -e --arg name "${RUNNER_NAME:-}" \
-        '.AgentName == $name and (.AgentName | test("^(blacksmith|depot|checklane)-"))' \
-        "${executable%/bin/Runner.Worker}/.runner" >/dev/null 2>&1
+        '(.AgentName // .agentName) | . == $name and test("^(blacksmith|depot|nsc-runner|checklane)-")' \
+        "${executable%/bin/*}/.runner" >/dev/null 2>&1
       return $?
     fi
     pid="$(awk '$1 == "PPid:" {print $2}' "/proc/$pid/status")" || return 1
@@ -76,16 +77,31 @@ check_builds_cache_runner() {
   return 1
 }
 
+# Function to configure environment for ASAN builds.
+configure_asan() {
+  if [[ "$version" = pre ]]; then
+    add_log "$cross" "PHP" "Pre-installed PHP version is not ASan, please specify a PHP version to setup ASan PHP"
+    exit 1
+  fi
+  use_builds_cache=false
+  update=true
+  add_env ASAN_OPTIONS "${ASAN_OPTIONS:-detect_leaks=0}"
+  add_env UBSAN_OPTIONS "${UBSAN_OPTIONS:-halt_on_error=1}"
+  add_env ZEND_DONT_UNLOAD_MODULES "${ZEND_DONT_UNLOAD_MODULES:-1}"
+  add_env USE_ZEND_ALLOC "${USE_ZEND_ALLOC:-0}"
+}
+
 # Function to read env inputs.
 read_env() {
   if [[ "${SETUP_PHP_TRACE:-0}" =~ ^[12]$ ]]; then
     set -x
   fi
-  update="${update:-${UPDATE:-false}}"
+  update="${update:-${UPDATE:-true}}"
+  use_builds_cache="${use_builds_cache:-${use_package_cache:-}}"
   [ "${debug:-${DEBUG:-false}}" = "true" ] && debug=debug && update=true || debug=release
   [[ "${phpts:-${PHPTS:-nts}}" = "ts" || "${phpts:-${PHPTS:-nts}}" = "zts" ]] && ts=zts && update=true || ts=nts
+  [[ "$OSTYPE" = linux* && "${asan:-${ASAN:-false}}" = "true" ]] && asan=asan && configure_asan || asan=
   fail_fast="${fail_fast:-${FAIL_FAST:-false}}"
-  use_builds_cache="${use_builds_cache:-${use_package_cache:-}}"
   [[ ( -z "$ImageOS" && -z "$ImageVersion" ) ||
      ( -n "$RUNNER_ENVIRONMENT" && "$RUNNER_ENVIRONMENT" = "self-hosted" ) ||
      -n "$ACT" || -n "$CONTAINER" ]] && _runner=self-hosted || _runner=github
@@ -93,8 +109,9 @@ read_env() {
   if [[ $_runner = "self-hosted" && "${use_builds_cache:-false}" = "true" ]]; then
     runner=github
     if [[ "${ID:-}" = "ubuntu" && -z "$ACT" && -z "$CONTAINER" &&
-          ( -n "${BLACKSMITH_VM_ID:-}" || "${RUNNER_NAME:-}" =~ ^(blacksmith|depot|checklane)- ) ]] && check_builds_cache_runner; then
+          ( -n "${BLACKSMITH_VM_ID:-}" || "${RUNNER_NAME:-}" =~ ^(blacksmith|depot|nsc-runner|checklane)- ) ]] && check_builds_cache_runner; then
       _runner=github
+      # shellcheck disable=SC2034
       builds_cache_warning=true
     fi
   fi
@@ -106,20 +123,11 @@ read_env() {
     add_log "$cross" "Runner" "Runner set as github in self-hosted environment"
   fi
 
-  # Set Update to true if the ubuntu github image does not have PHP PPA.
-  if [[ "$runner" = "github" && "${ImageOS}" =~ ubuntu.* ]]; then
-    if ! check_ppa ondrej/php; then
-      update=true
-      echo '' | sudo tee /tmp/sp_update >/dev/null 2>&1
-    elif [ -e /tmp/sp_update ]; then
-      update=true
-    fi
-  fi
-
   export fail_fast
   export runner
   export update
   export ts
+  export asan
   export tool_path_dir
   export tool_cache_path_dir
 }
@@ -185,6 +193,7 @@ verify_checksum() {
 # mode: -s pipe to stdout, -v save file and return status code
 # execute: -e save file as executable
 get() {
+  local download_status=1 status_code=000
   mode=$1
   execute=$2
   file_path=$3
@@ -204,12 +213,20 @@ get() {
       trap 'release_lock "$lock_path"' EXIT SIGINT SIGTERM
     fi
     for link in "${links[@]}"; do
-      status_code=$(sudo curl -w "%{http_code}" -o "$file_path" "${curl_opts[@]}" "$link")
-      [ "$status_code" = "200" ] && break
+      if status_code=$(sudo curl -w "%{http_code}" -o "$file_path" "${curl_opts[@]}" "$link"); then
+        if [ "$status_code" = "200" ]; then
+          download_status=0
+          break
+        fi
+      else
+        status_code=000
+      fi
     done
+    [ "$download_status" -ne 0 ] && sudo rm -f "$file_path"
     [[ "$execute" = "-e" && -e "$file_path" ]] && sudo chmod a+x "$file_path"
     [ "$mode" = "-v" ] && echo "$status_code"
     [ "$runner" = "self-hosted" ] && release_lock "$lock_path"
+    return "$download_status"
   fi
 }
 
@@ -294,7 +311,6 @@ check_pre_installed() {
   if [ "$version" = "pre" ]; then
     if [ -n "$php_config" ]; then
       version="$(php_semver | cut -c 1-3)"
-      update=false
     else
       fail_fast=true
       add_log "$cross" "PHP" "No pre-installed PHP version found"

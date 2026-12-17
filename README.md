@@ -30,6 +30,9 @@
   <a href="https://twitter.com/setup_php" title="setup-php twitter"><img alt="setup-php twitter" src="https://img.shields.io/badge/twitter-follow-1DA1F2?logo=twitter&logoColor=1DA1F2&labelColor=555555"></a>
   <a href="https://status.setup-php.com" title="setup-php status"><img alt="setup-php status" src="https://img.shields.io/badge/status-subscribe-28A745?logo=statuspage&logoColor=28A745&labelColor=555555"></a>
 </p>
+<p align="center">
+  <a target="_blank" href="https://namespace.so/github-actions/?utm_source=oss&utm_campaign=setup-php"><img src="https://namespace.so/oss/badge.svg" alt="CI powered by Namespace" height="32" align="middle"></a>
+</p>
 
 Setup PHP with required extensions, php.ini configuration, code-coverage support, and various tools like composer in [GitHub Actions](https://github.com/features/actions "GitHub Actions"). This action gives you a cross-platform interface to set up the PHP environment you need to test your application. Refer to the [Usage](#memo-usage "How to use this") section and [examples](#examples "Examples of use") to see how to use this.
 
@@ -54,7 +57,7 @@ Setup PHP with required extensions, php.ini configuration, code-coverage support
   - [Nightly Build Setup](#nightly-build-setup)
   - [Debug Build Setup](#debug-build-setup)
   - [Thread Safe Setup](#thread-safe-setup)
-  - [Force Update Setup](#force-update-setup)
+  - [ASAN Build Setup](#asan-build-setup)
   - [Verbose Setup](#verbose-setup)
   - [Multi-Arch Setup](#multi-arch-setup)
   - [Self Hosted Setup](#self-hosted-setup)
@@ -118,14 +121,13 @@ Both `GitHub-hosted` and `self-hosted` runners are supported by `setup-php` on t
 
 - Refer to the [self-hosted setup](#self-hosted-setup) to use the action on self-hosted runners.
 - Operating systems based on the above Ubuntu and Debian versions are also supported on a best effort basis.
-- If the requested PHP version is pre-installed, `setup-php` switches to it, otherwise it installs the PHP version.
+- By default, `setup-php` installs or updates the requested PHP version to the latest available patch release.
 
 ## :tada: PHP Support
 
 On all supported OS/Platforms, the following PHP versions can be set up as per the runner.
 
-- PHP 5.3 to PHP 8.7 on GitHub-hosted runners, except for macOS ARM64 runners.
-- PHP 5.6 to PHP 8.7 on GitHub-hosted macOS ARM64 runners.
+- PHP 5.3 to PHP 8.7 on supported GitHub-hosted runners, including macOS ARM64 runners.
 - PHP 5.6 to PHP 8.7 on self-hosted runners.
 
 | PHP Version | Stability | Release Support       | Runner Support                 |
@@ -145,12 +147,12 @@ On all supported OS/Platforms, the following PHP versions can be set up as per t
 | `8.3`       | `Stable`  | `Security fixes only` | `GitHub-hosted`, `self-hosted` |
 | `8.4`       | `Stable`  | `Active`              | `GitHub-hosted`, `self-hosted` |
 | `8.5`       | `Stable`  | `Active`              | `GitHub-hosted`, `self-hosted` |
-| `8.6`       | `Nightly` | `In development`      | `GitHub-hosted`, `self-hosted` |
+| `8.6`       | `Stable`  | `Active`              | `GitHub-hosted`, `self-hosted` |
 | `8.7`       | `Nightly` | `In development`      | `GitHub-hosted`, `self-hosted` |
 
 
 > [!Note]
-> - Specifying `8.7` or `master` in `php-version` input installs a nightly build of `PHP 8.7.0-dev` from the master branch of PHP. Specifying `8.6` or `nightly` installs a nightly build of `PHP 8.6.0-dev` from the PHP-8.6 branch. See [nightly build setup](#nightly-build-setup) for more information.
+> - Specifying `8.6` in the `php-version` input selects the PHP 8.6 stable series. Specifying `8.7`, `nightly`, or `master` installs a nightly build of PHP 8.7 from the master branch of PHP. See [nightly build setup](#nightly-build-setup) for more information.
 > - To use JIT on `PHP 8.0` and above, refer to the [JIT configuration](#jit-configuration) section.
 
 ## :heavy_plus_sign: PHP Extension Support
@@ -186,6 +188,8 @@ PHP extensions can be set up using the `extensions` input. It accepts a `string`
 ```
 
 - Extensions with pre-release versions available on `PECL` can be set up by suffixing the extension's name with its state i.e `alpha`, `beta`, `devel` or `snapshot`.
+
+  This sets the minimum stability. The newest release with that stability or a more stable state is selected.
 
 ```yaml
 - name: Setup PHP with pre-release PECL extension
@@ -252,7 +256,7 @@ This disables all core and third-party shared extensions and thus, can break som
 
 These tools can be set up globally using the `tools` input. It accepts a string in csv-format.
 
-[`backward-compatibility-check`], [`behat`], [`blackfire`], [`blackfire-player`], [`box`], [`castor`], [`churn`], [`codeception`], [`composer`], [`composer-dependency-analyser`], [`composer-normalize`], [`composer-prefetcher`], [`composer-require-checker`], [`composer-unused`], [`cpx`], [`cs2pr`], [`deployer`], [`ecs`], [`flex`], [`grpc_php_plugin`], [`infection`], [`laravel-cloud`] or [`cloud-cli`], [`mago`], [`name-collision-detector`], [`parallel-lint`], [`pecl`], [`phan`], [`phing`], [`phinx`], [`phive`], [`php-config`], [`php-cs-fixer`], [`php-scoper`], [`phpcbf`], [`phpcpd`], [`phpcs`], [`phpdoc`] or [`phpDocumentor`], [`phpize`], [`phplint`], [`phpmd`], [`phpspec`], [`phpstan`], [`phpunit`], [`phpunit-bridge`], [`phpunit-polyfills`], [`pie`], [`pint`], [`prestissimo`], [`protoc`], [`psalm`], [`rector`], [`symfony`] or [`symfony-cli`], [`vapor`] or [`vapor-cli`], [`wp`] or [`wp-cli`]
+[`backward-compatibility-check`], [`behat`], [`blackfire`], [`blackfire-player`], [`box`], [`castor`], [`churn`], [`codeception`], [`composer`], [`composer-dependency-analyser`], [`composer-normalize`], [`composer-prefetcher`], [`composer-require-checker`], [`composer-unused`], [`cpx`], [`cs2pr`], [`deployer`], [`ecs`], [`flex`], [`grpc_php_plugin`], [`infection`], [`laravel-cloud`] or [`cloud-cli`], [`mago`], [`name-collision-detector`], [`parallel-lint`], [`pecl`], [`phan`], [`phing`], [`phinx`], [`phive`], [`php-config`], [`php-cs-fixer`], [`php-scoper`], [`phpcbf`], [`phpcpd`], [`phpcs`], [`phpdoc`] or [`phpDocumentor`], [`phpize`], [`phplint`], [`phpmd`], [`phpspec`], [`phpstan`], [`phpunit`], [`phpunit-bridge`], [`phpunit-polyfills`], [`pie`], [`pint`], [`prestissimo`], [`protoc`], [`psalm`], [`rector`], [`symfony`] or [`symfony-cli`], [`upsun`] or [`upsun-cli`], [`vapor`] or [`vapor-cli`], [`wp`] or [`wp-cli`]
 
 ```yaml
 - name: Setup PHP with tools
@@ -444,9 +448,9 @@ Disable coverage for these reasons:
 - Accepts a `string`. For example `'8.5'`.
 - Accepts `lowest` to set up the lowest supported PHP version.
 - Accepts `highest` or `latest` to set up the latest stable PHP version.
-- Accepts `nightly` to set up a nightly build of the next PHP release (`8.6`).
+- Accepts `nightly` to set up a nightly build of the next PHP release (`8.7`).
 - Accepts `master` to set up a nightly build from the master branch of PHP (`8.7`).
-- Accepts `pre-installed` to set up the highest pre-installed PHP version. You can combine this with `update: true` to update the pre-installed PHP version.
+- Accepts `pre-installed` to update the runner’s installed PHP series to its latest available patch release.
 - Accepts the format `d.x`, where `d` is the major version. For example `5.x`, `7.x` and `8.x`.
 - See [PHP support](#tada-php-support) for the supported PHP versions.
 - If not specified, it looks for the following in order:
@@ -540,12 +544,17 @@ On GitHub Actions you can assign the `setup-php` step an `id`, you can use the s
 - By default, it is set to `nts`.
 - See [thread safe setup](#thread-safe-setup) for more info.
 
+#### `asan` (optional)
+
+- Specify to set up PHP with AddressSanitizer (ASAN) for memory error detection.
+- Accepts `true` or `false`.
+- Only available for PHP 8.0 and above on Linux runners.
+- See [ASAN build setup](#asan-build-setup) for more info.
+
 #### `update` (optional)
 
-- Specify to update PHP on the runner to the latest patch version.
-- Accepts `true` and `false`.
-- By default, it is set to `false`.
-- See [force update setup](#force-update-setup) for more info.
+- Updates the requested PHP series to its latest available patch release on Linux, macOS, and Windows, including when `php-version` is set to `pre-installed`.
+- The default update is set to `true`.
 
 #### `verbose` (optional)
 
@@ -602,10 +611,10 @@ jobs:
 
 ### Nightly Build Setup
 
-> Set up a nightly build of `PHP 8.6` or `PHP 8.7`.
+> Set up a nightly build of `PHP 8.7`.
 
-- These PHP versions are currently in active development and might contain bugs and breaking changes.
-- Some user space extensions might not support these versions currently.
+- PHP 8.7 is in active development and might contain bugs and breaking changes.
+- Some extensions might not support PHP 8.7 yet.
 
 ```yaml
 steps:
@@ -661,22 +670,53 @@ jobs:
         phpts: ts # specify ts or nts
 ```
 
-### Force Update Setup
+### ASAN Build Setup
 
-> Update to the latest patch of PHP versions.
+> Set up PHP with AddressSanitizer (ASAN) for memory error detection.
 
-- Pre-installed PHP versions are not updated to their latest patch release by default.
-- If `ppa:ondrej/php` is missing on the Ubuntu GitHub environment, the PHP version is updated to the latest patch release.
-- You can specify the `update` environment variable to `true` for updating to the latest release.
+- ASAN builds include both `AddressSanitizer` and `UndefinedBehaviorSanitizer (UBSan)`.
+- Only available for PHP 8.0 and above on Linux based runners.
+- Useful for detecting memory errors such as buffer overflows, use-after-free, and memory leaks.
 
 ```yaml
-- name: Setup PHP with latest versions
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    name: Setup PHP with ASAN
+    steps:
+    - name: Setup PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: '8.5'
+      env:
+        asan: true
+```
+
+You can combine ASAN with other options:
+
+```yaml
+- name: Setup PHP with ASAN and thread safety
   uses: shivammathur/setup-php@v2
   with:
     php-version: '8.5'
   env:
-    update: true # specify true or false
+    asan: true
+    phpts: ts
 ```
+
+With `asan: true`, subsequent steps in the same job inherit `ASAN_OPTIONS=detect_leaks=0`, `UBSAN_OPTIONS=halt_on_error=1`, `ZEND_DONT_UNLOAD_MODULES=1`, and `USE_ZEND_ALLOC=0` by default.
+
+Set a variable in the setup step's `env` to override its default for the rest of the job. To enable leak checks for a single test step, set `ASAN_OPTIONS` on that step.
+
+```yaml
+- name: Run PHPUnit with leak detection
+  run: vendor/bin/phpunit
+  env:
+    ASAN_OPTIONS: detect_leaks=1
+```
+
+> [!NOTE]
+> - ASAN builds have a performance overhead due to the instrumentation, so they are recommended for testing and debugging only.
 
 ### Verbose Setup
 
@@ -701,7 +741,7 @@ jobs:
 
 > Set up PHP on multiple architectures on Ubuntu GitHub Runners.
 
-- `PHP 5.6` to `PHP 8.5` are supported by `setup-php` on multiple architecture on `Ubuntu` and `Debian`.
+- `PHP 5.6` to `PHP 8.6` are supported by `setup-php` on multiple architectures on `Ubuntu` and `Debian`.
 - For this, you can use `shivammathur/node` images as containers. These have compatible `Nodejs` and `PHP` installed for `setup-php`.
 
 ```yaml
@@ -1057,34 +1097,23 @@ Examples of using `setup-php` with various PHP frameworks and packages.
 
 These companies generously provide setup-php their products and services to aid in the development of this project.
 
-<p>
-  <a target="_blank" href="https://www.jetbrains.com/?from=setup-php#gh-light-mode-only">
-    <img src="https://setup-php.com/sponsors/jetbrains.svg" alt="JetBrains" width="140" height="100">
-  </a>
-  <a target="_blank" href="https://www.jetbrains.com/?from=setup-php#gh-dark-mode-only">
-    <img src="https://setup-php.com/sponsors/jetbrains-white.svg" alt="JetBrains" width="140" height="100">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a target="_blank" href="https://www.cloudflare.com/lp/project-alexandria/#gh-light-mode-only">
-    <img src="https://setup-php.com/sponsors/cloudflare.svg" alt="Cloudflare" width="240" height="80">
-  </a>
-  <a target="_blank" href="https://www.cloudflare.com/lp/project-alexandria/#gh-dark-mode-only">
-    <img src="https://setup-php.com/sponsors/cloudflare-white.svg" alt="Cloudflare" width="240" height="80">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a target="_blank" href="https://www.macstadium.com/company/opensource#gh-light-mode-only">
-    <img src="https://setup-php.com/sponsors/macstadium.png" alt="Mac Stadium" width="200" height="80">
-  </a>
-  <a target="_blank" href="https://www.macstadium.com/company/opensource#gh-dark-mode-only">
-    <img src="https://setup-php.com/sponsors/macstadium-white.png" alt="Mac Stadium" width="200" height="80">
-  </a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a target="_blank" href="https://m.do.co/c/f1a8ee1277b0#gh-light-mode-only">
-    <img src="https://setup-php.com/sponsors/digitalocean.svg" alt="Digitalocean" width="100" height="100">
-  </a>
-  <a target="_blank" href="https://m.do.co/c/f1a8ee1277b0#gh-dark-mode-only">
-    <img src="https://setup-php.com/sponsors/digitalocean-white.svg" alt="Digitalocean" width="100" height="100">
-  </a>
+<p align="center">
+  <a target="_blank" href="https://www.jetbrains.com/?from=setup-php#gh-light-mode-only"><img src="https://setup-php.com/sponsors/jetbrains.svg" alt="JetBrains" width="140"></a>
+  <a target="_blank" href="https://www.jetbrains.com/?from=setup-php#gh-dark-mode-only"><img src="https://setup-php.com/sponsors/jetbrains-white.svg" alt="JetBrains" width="140"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a target="_blank" href="https://www.cloudflare.com/lp/project-alexandria/#gh-light-mode-only"><img src="https://setup-php.com/sponsors/cloudflare.svg" alt="Cloudflare" width="240"></a>
+  <a target="_blank" href="https://www.cloudflare.com/lp/project-alexandria/#gh-dark-mode-only"><img src="https://setup-php.com/sponsors/cloudflare-white.svg" alt="Cloudflare" width="240"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a target="_blank" href="https://www.macstadium.com/company/opensource#gh-light-mode-only"><img src="https://setup-php.com/sponsors/macstadium.png" alt="Mac Stadium" width="200"></a>
+  <a target="_blank" href="https://www.macstadium.com/company/opensource#gh-dark-mode-only"><img src="https://setup-php.com/sponsors/macstadium-white.png" alt="Mac Stadium" width="200"></a>
+</p>
+
+<p align="center">
+  <a target="_blank" href="https://namespace.so/github-actions/?utm_source=oss&utm_campaign=setup-php#gh-light-mode-only"><img src="https://setup-php.com/sponsors/namespace.svg?v=2" alt="Namespace" width="180" align="middle"></a>
+  <a target="_blank" href="https://namespace.so/github-actions/?utm_source=oss&utm_campaign=setup-php#gh-dark-mode-only"><img src="https://setup-php.com/sponsors/namespace-white.svg?v=2" alt="Namespace" width="180" align="middle"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <a target="_blank" href="https://www.blacksmith.sh/#gh-light-mode-only"><img src="https://setup-php.com/sponsors/blacksmith.svg?v=2" alt="Blacksmith" width="180" align="middle"></a>
+  <a target="_blank" href="https://www.blacksmith.sh/#gh-dark-mode-only"><img src="https://setup-php.com/sponsors/blacksmith-white.svg?v=2" alt="Blacksmith" width="180" align="middle"></a>
 </p>
 
 Many users and organizations support setup-php via [GitHub Sponsors](https://github.com/sponsors/shivammathur).
@@ -1100,7 +1129,7 @@ Many users and organizations support setup-php via [GitHub Sponsors](https://git
 - [Node.js dependencies](https://github.com/shivammathur/setup-php/network/dependencies "Node.js dependencies")
 - [aaronparker/VcRedist](https://github.com/aaronparker/VcRedist "VcRedist PowerShell package")
 - [mlocati/powershell-phpmanager](https://github.com/mlocati/powershell-phpmanager "Package to handle PHP on windows")
-- [ppa:ondrej/php](https://launchpad.net/~ondrej/+archive/ubuntu/php "Packaging active PHP packages")
+- [Sury PHP packages](https://packages.sury.org/php/) and the [setup-php mirror](https://ppa.setup-php.com/sury/)
 - [shivammathur/cache-extensions](https://github.com/shivammathur/cache-extensions "GitHub action to help with caching PHP extensions")
 - [shivammathur/composer-cache](https://github.com/shivammathur/composer-cache "Cache composer releases")
 - [shivammathur/homebrew-extensions](https://github.com/shivammathur/homebrew-extensions "Tap for PHP extensions on MacOS")
@@ -1175,6 +1204,8 @@ Many users and organizations support setup-php via [GitHub Sponsors](https://git
 [`rector`]:                   https://getrector.org/
 [`symfony`]:                  https://symfony.com/download
 [`symfony-cli`]:              https://symfony.com/download
+[`upsun`]:                    https://docs.upsun.com/administration/cli.html
+[`upsun-cli`]:                https://docs.upsun.com/administration/cli.html
 [`vapor`]:                    https://docs.vapor.build/
 [`vapor-cli`]:                https://docs.vapor.build/
 [`wp`]:                       https://wp-cli.org/

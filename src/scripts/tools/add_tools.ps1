@@ -4,6 +4,10 @@ $composer_bin = "$composer_home\vendor\bin"
 $composer_json = "$composer_home\composer.json"
 $composer_lock = "$composer_home\composer.lock"
 $skip_composer_github_auth = $false
+$pie_path = $null
+$pie_url = $null
+$pie_version = $null
+$tool_user_agent = "setup-php ($env:RUNNER_OS; $env:RUNNER_ARCH; +https://setup-php.com)"
 
 # Function to configure composer.
 Function Edit-ComposerConfig() {
@@ -219,6 +223,8 @@ Function Add-ToolsHelper() {
     $extensions+=('ctype', 'hash', 'json', 'fileinfo', 'iconv', 'mbstring', 'simplexml', 'xml')
     Add-Extension fileinfo >$null 2>&1
     Copy-Item $bin_dir\phpDocumentor.bat -Destination $bin_dir\phpdoc.bat
+  } elseif($tool -eq "pie") {
+    Enable-PhpExtension -Extension openssl -Path $php_dir
   } elseif($tool -eq "phpunit") {
     $extensions += @('dom', 'json', 'libxml', 'mbstring', 'xml', 'xmlwriter')
   } elseif($tool -eq "phpunit-bridge") {
@@ -237,6 +243,26 @@ Function Add-ToolsHelper() {
   }
 }
 
+# Function to find the newest stable release containing a tool asset.
+Function Get-LastRelease($url) {
+  $releases_url = $url.Split('/latest/download/')[0]
+  $asset = $url.Split('/')[-1]
+  $page = 1
+  do {
+    $releases = (Get-File -Url "${releases_url}?page=$page&q=prerelease%3Afalse").Content
+    foreach ($match in [regex]::Matches($releases, 'src="([^"]+/releases/expanded_assets/[^"]+)"')) {
+      $assets_url = $match.Groups[1].Value
+      if (-not $assets_url.StartsWith("$releases_url/expanded_assets/")) { continue }
+      $download_path = $assets_url.Substring('https://github.com'.Length).Replace('/expanded_assets/', '/download/') + "/$asset"
+      $assets = (Get-File -Url $assets_url).Content
+      if ($assets.Contains("href=`"$download_path`"")) {
+        return "https://github.com$download_path"
+      }
+    }
+    $page++
+  } while ($releases.Contains('class="next_page"'))
+}
+
 # Function to add tools.
 Function Add-Tool() {
   Param (
@@ -251,7 +277,9 @@ Function Add-Tool() {
     [Parameter(Position = 3, Mandatory = $false)]
     $skip_composer_github_auth,
     [Parameter(Position = 4, Mandatory = $false)]
-    $checksum
+    $checksum,
+    [byte[]] $prefetched,
+    [ref] $InstalledVersion
   )
   $checksum_regex = '^sha(256|512):[0-9a-fA-F]+$'
   if("$ver_param" -match $checksum_regex) {
@@ -274,7 +302,9 @@ Function Add-Tool() {
   $cache_path = "$env:TEMP\$tool-$cache_key$tool_ext"
   $use_cache = -not (Test-MutableToolUrl $urls[0])
   $status_code = 200
-  if ($use_cache -and (Test-Path $cache_path -PathType Leaf)) {
+  if ($prefetched -and -not $checksum) {
+    [IO.File]::WriteAllBytes($tool_path, $prefetched)
+  } elseif ($use_cache -and (Test-Path $cache_path -PathType Leaf)) {
     if($checksum -and -not(Test-ToolChecksum $cache_path $checksum)) {
       Remove-Item $cache_path -Force -ErrorAction SilentlyContinue
       $status_code = 'checksum_mismatch'
@@ -286,17 +316,19 @@ Function Add-Tool() {
     if (Test-Path $tool_path) { Copy-Item $tool_path -Destination $backup_path -Force }
     foreach ($url in $urls){
       try {
-        $status_code = (Invoke-WebRequest -Passthru -Uri $url -OutFile $tool_path).StatusCode
+        $status_code = (Invoke-WebRequest -Passthru -Uri $url -UserAgent $tool_user_agent -OutFile $tool_path).StatusCode
       } catch {
-        if($url -match '.*github.com.*releases.*latest.*') {
+        $status_code = 0
+        if($url -match '^https://github\.com/[^/]+/[^/]+/releases/latest/download/[^/?#]+$') {
           try {
-            $url = $url.replace("releases/latest/download", "releases/download/" + ([regex]::match((Get-File -Url ($url.split('/release')[0] + "/releases")).Content, "([0-9]+\.[0-9]+\.[0-9]+)/" + ($url.Substring($url.LastIndexOf("/") + 1))).Groups[0].Value).split('/')[0])
-            $status_code = (Invoke-WebRequest -Passthru -Uri $url -OutFile $tool_path).StatusCode
+            $release_url = Get-LastRelease $url
+            if ($release_url) {
+              $url = $release_url
+              $status_code = (Invoke-WebRequest -Passthru -Uri $url -UserAgent $tool_user_agent -OutFile $tool_path).StatusCode
+            }
           } catch {
             $status_code = 0
           }
-        } else {
-          $status_code = 0
         }
       }
       if($status_code -eq 200 -and (Test-Path $tool_path)) {
@@ -325,17 +357,26 @@ Function Add-Tool() {
     return
   }
 
-  $escaped_tool = [regex]::Escape($tool)
-  if (((Get-ChildItem -Path $bin_dir/* | Where-Object Name -Match "^$escaped_tool(\.exe|\.phar)?$").Count -gt 0)) {
+  if ($status_code -eq 200 -and (Test-Path -LiteralPath $tool_path -PathType Leaf)) {
     $bat_content = @()
     $bat_content += "@ECHO off"
     $bat_content += "setlocal DISABLEDELAYEDEXPANSION"
-    $bat_content += "SET BIN_TARGET=%~dp0/" + $tool
-    $bat_content += "php %BIN_TARGET% %*"
+    $bat_content += 'php "%~dp0' + $tool + '" %*'
     Set-Content -Path $bin_dir\$tool.bat -Value $bat_content
     Add-ToolsHelper $tool
-    Add-ToProfile $current_profile $tool "New-Alias $tool $bin_dir\$tool.bat" >$null 2>&1
-    $tool_version = Get-ToolVersion $tool $ver_param
+    $launcher = "$bin_dir\$tool.bat".Replace("'", "''")
+    Add-ToProfile $current_profile $tool "New-Alias $tool '$launcher'" >$null 2>&1
+    if ($InstalledVersion) {
+      $InstalledVersion.Value = Get-ToolVersion "$bin_dir\$tool.bat" $ver_param
+      return
+    }
+    if ($tool -eq 'pie') {
+      $script:pie_path = $tool_path
+      $script:pie_version = Get-ToolVersion "$bin_dir\$tool.bat" $ver_param
+      $tool_version = $pie_version
+    } else {
+      $tool_version = Get-ToolVersion $tool $ver_param
+    }
     Add-Log $tick $tool "Added $tool $tool_version"
   } else {
     if($tool -eq "composer") {
@@ -343,6 +384,57 @@ Function Add-Tool() {
     }
     Add-Log $cross $tool "Could not add $tool"
   }
+}
+
+# PIE 1.5 added --suppress-download-url-method for prebuilt binaries.
+Function Test-PieBinaries($release) {
+  return ($release -as [version]) -ge [version]'1.5.0'
+}
+
+# Reuse a compatible PIE or overlap its download with the tool PHAR.
+Function Start-PieDownload {
+  if ((Test-Path "$bin_dir\pie" -PathType Leaf) -and (Test-Path "$bin_dir\pie.bat" -PathType Leaf)) {
+    Add-ToolsHelper pie >$null 2>&1
+    if (Test-PieBinaries (Get-ToolVersion "$bin_dir\pie.bat" '-V')) {
+      $script:pie_path = "$bin_dir\pie"
+      return
+    }
+  }
+  $script:pie_client = [Net.Http.HttpClient]::new()
+  $pie_client.DefaultRequestHeaders.UserAgent.ParseAdd($tool_user_agent)
+  $script:pie_download = $pie_client.GetByteArrayAsync($pie_url)
+}
+
+# Install implicit PIE only after the requesting PHAR has been verified.
+Function Add-ImplicitPie {
+  $prefetched = $null
+  if ($pie_client) {
+    try {
+      $prefetched = $pie_download.GetAwaiter().GetResult()
+    } catch {
+      # Retry with the regular download and release fallback.
+    } finally {
+      $pie_client.Dispose()
+    }
+  }
+  Add-Tool $pie_url pie '-V' -Prefetched $prefetched
+}
+
+# The tool decides which releases use PIE and configures the installed PHAR.
+Function Add-ToolWithPie {
+  Param([string[]] $url, [string] $name, [string] $ver_param, [string] $release, [string] $checksum)
+  if ($pie_url -and -not $pie_path -and -not $pie_download -and (& "Test-${name}Pie" $release)) {
+    Start-PieDownload
+  }
+  $tool_version = $null
+  Add-Tool $url $name $ver_param -Checksum $checksum -InstalledVersion ([ref]$tool_version)
+  if ($null -eq $tool_version) { return }
+  $use_pie = & "Test-${name}Pie" $tool_version
+  if ($use_pie -and $pie_url -and -not $pie_path) {
+    Add-ImplicitPie >$null 2>&1
+  }
+  if ($pie_version -and -not (Test-PieBinaries $pie_version)) { $use_pie = $false }
+  & "Add-$name" $tool_version $use_pie
 }
 
 Function Add-ComposerToolHelper() {

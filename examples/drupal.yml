@@ -28,7 +28,7 @@ jobs:
 
       - name: Get composer cache directory
         id: composer-cache
-        run: echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
 
       - name: Cache composer dependencies
         uses: actions/cache@v5
@@ -41,9 +41,9 @@ jobs:
 
       - name: Install Composer dependencies
         run: |
-          if [ "${{ matrix.php-versions }}" = "8.3" ]; then
-            composer require --dev drupal/core-dev:11.2.10 doctrine/instantiator:^2.0.0 --no-interaction --no-update
-            composer update drupal/core-dev doctrine/instantiator --with-all-dependencies --no-interaction --no-progress --prefer-dist --optimize-autoloader
+          if [ -f composer.lock ] && ! composer check-platform-reqs --lock; then
+            # Resolve for this PHP version while preserving compatible locked packages.
+            composer update --minimal-changes --no-interaction --no-progress --prefer-dist --optimize-autoloader
           else
             composer install --no-interaction --no-progress --prefer-dist --optimize-autoloader
           fi

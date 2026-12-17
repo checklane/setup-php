@@ -152,14 +152,6 @@
     "version_prefix": "",
     "version_parameter": "-V"
   },
-  "phpstan": {
-    "type": "phar",
-    "repository": "phpstan/phpstan",
-    "extension": ".phar",
-    "domain": "https://github.com",
-    "version_prefix": "",
-    "version_parameter": "-V"
-  },
   "pie": {
     "type": "phar",
     "repository": "php/pie",
@@ -269,6 +261,12 @@
     "domain": "https://github.com",
     "version_prefix": ""
   },
+  "phpstan": {
+    "type": "phar",
+    "repository": "phpstan/phpstan",
+    "version_parameter": "-V",
+    "requires_pie": true
+  },
   "protoc": {
     "type": "custom-package",
     "repository": "protocolbuffers/protobuf",
@@ -282,6 +280,14 @@
     "domain": "https://github.com",
     "version_prefix": "v",
     "version_parameter": "-V"
+  },
+  "upsun-cli": {
+    "alias": "upsun",
+    "type": "custom-package",
+    "repository": "upsun/cli",
+    "domain": "https://github.com",
+    "version_prefix": "v",
+    "version_parameter": "--version"
   },
   "blackfire-player": {
     "type": "custom-function",

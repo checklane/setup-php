@@ -6,37 +6,33 @@ add_sudo() {
   fi
 }
 
-# Function to link apt-fast to apt-get
-link_apt_fast() {
-  if ! command -v apt-fast >/dev/null; then
-    sudo ln -sf /usr/bin/apt-get /usr/bin/apt-fast
-    trap "sudo rm -f /usr/bin/apt-fast 2>/dev/null" exit
-  fi
+# Function to configure apt-get.
+set_apt_install() {
+  apt_install="sudo $debconf_fix apt-get install \
+    -y \
+    --no-install-recommends \
+    -o Dpkg::Options::=--force-confnew"
 }
 
 # Function to setup environment for self-hosted runners.
 self_hosted_helper() {
-  if ! command -v apt-fast >/dev/null; then
-    sudo ln -sf /usr/bin/apt-get /usr/bin/apt-fast
-    trap "sudo rm -f /usr/bin/apt-fast 2>/dev/null" exit
-  fi
   sudo mkdir -p /opt/hostedtoolcache >/dev/null 2>&1 || true
-  install_packages apt-transport-https ca-certificates curl file make jq unzip autoconf automake gcc g++ gnupg
+  local packages=()
+  mapfile -t packages < <(filter_packages apt-transport-https ca-certificates curl file make jq unzip autoconf automake gcc g++ gnupg)
+  if [ "${#packages[@]}" -gt 0 ]; then
+    install_packages "${packages[@]}"
+  fi
 }
 
 # Function to fix broken packages.
 fix_broken_packages() {
-  sudo apt --fix-broken install >/dev/null 2>&1
+  sudo apt --fix-broken install -o Dpkg::Options::=--force-confnew >/dev/null 2>&1
 }
 
 # Function to install a package
 install_packages() {
   packages=("$@")
-  if ! [ -e /etc/dpkg/dpkg.cfg.d/force-confnew ]; then
-    echo "force-confnew" | sudo tee /etc/dpkg/dpkg.cfg.d/force-confnew >/dev/null 2>&1
-    trap "sudo rm -f /etc/dpkg/dpkg.cfg.d/force-confnew 2>/dev/null" exit
-  fi
-  $apt_install "${packages[@]}" >/dev/null 2>&1 || (update_lists && fix_broken_packages && $apt_install "${packages[@]}" >/dev/null 2>&1)
+  $apt_install "${packages[@]}" >/dev/null 2>&1 || (update_lists && fix_broken_packages && $apt_install "${packages[@]}") >/dev/null 2>&1
 }
 
 # Function to disable an extension.
@@ -85,9 +81,40 @@ add_pdo_extension() {
   fi
 }
 
-# Function to check if a package exists
+# Function to check for a package candidate, optionally matching its architecture.
 check_package() {
-  apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate'
+  apt-cache show --no-all-versions "$1" 2>/dev/null | grep -q "^Architecture: ${2:-.*}$"
+}
+
+# Function to filter out installed packages
+filter_packages() {
+  [ "$#" -gt 0 ] || return 0
+  local package architecture status
+  local -A installed=()
+  while IFS=$'\t' read -r package architecture status; do
+    [[ "$status" = [ih]'i ' ]] && status=1 || status=0
+    installed["$package"]=$(( ${installed["$package"]:-1} && status ))
+    installed["$package:$architecture"]=$status
+  done < <(dpkg-query -W -f='${Package}\t${Architecture}\t${db:Status-Abbrev}\n' -- "$@" 2>/dev/null)
+  for package in "$@"; do
+    [ "${installed[$package]:-0}" -eq 1 ] || printf '%s\n' "$package"
+  done
+}
+
+# Use compatible PECL releases when the apt repository lacks older PHP packages.
+install_pecl_fallback() {
+  local release=$1
+  case "$version-$1" in
+    7.[01]-ast) release=ast-1.0.16 ;;
+    7.3-ds) release=ds-1.3.0 ;;
+    7.0-swoole) release=swoole-4.3.6 ;;
+    7.1-swoole) release=swoole-4.5.11 ;;
+    7.[2-4]-swoole) release=swoole-4.8.13 ;;
+    8.0-swoole) release=swoole-5.1.8 ;;
+    8.1-swoole) release=swoole-6.1.10 ;;
+  esac
+  [[ "$version-$1" = 8.[01]-swoole ]] && install_packages libbrotli-dev
+  pecl_install "$release"
 }
 
 # Helper function to add an extension.
@@ -96,7 +123,7 @@ add_extension_helper() {
   packages=(php"$version"-"$extension")
   add_ppa ondrej/php >/dev/null 2>&1 || update_ppa ondrej/php
   [ "${debug:?}" = "debug" ] && check_package php"$version"-"$extension"-dbgsym && packages+=(php"$version"-"$extension"-dbgsym)
-  (check_package "${packages[0]}" && install_packages "${packages[@]}") || pecl_install "$extension"
+  (check_package "${packages[0]}" && install_packages "${packages[@]}") || install_pecl_fallback "$extension"
   add_extension_log "$extension" "Installed and enabled"
   sudo chmod 777 "${ini_file[@]}"
 }
@@ -114,7 +141,11 @@ add_devtools() {
 
 # Function to setup PHP from the shivammathur/php-builder builds.
 setup_php_builder() {
-  run_script "php-builder" "${runner:?}" "$version" "${debug:?}" "${ts:?}"
+  if [[ -n "${asan:-}" && "$version" =~ ${no_asan_builds:?} ]]; then
+    add_log "${cross:?}" "PHP" "ASAN is only supported for PHP 8.0+"
+    exit 1
+  fi
+  run_script "php-builder" "${runner:?}" "$version" "${debug:?}" "${ts:?}" "${asan:-}"
 }
 
 # Function to setup PHP 5.3, PHP 5.4 and PHP 5.5.
@@ -227,7 +258,9 @@ update_php() {
 # Function to install PHP.
 add_php() {
   if [ "${runner:?}" = "self-hosted" ] || [ "${use_builds_cache:-true}" = "false" ]; then
-    if [[ "$version" =~ ${php_builder_versions:?} || "$ts" = "zts" ]]; then
+    # Sury's Ubuntu archive does not publish the PHP CLI debug symbols.
+    if [[ "$version" =~ ${php_builder_versions:?} || "$ts" = "zts" || -n "${asan:-}" ||
+          ( "$debug" = "debug" && "$ID $ID_LIKE" == *ubuntu* ) ]]; then
         setup_php_builder
     else
       add_packaged_php
@@ -269,7 +302,7 @@ add_php_config() {
   if [ "$current" = "$ini" ]; then
     return;
   fi
-  if [[ "$ini" = "production" && "x$current" != "xproduction" ]]; then
+  if [ "$ini" = "production" ]; then
     echo "${ini_file[@]}" | xargs -n 1 -P 6 sudo cp "$php_lib_dir"/php.ini-production
     if [ -e "$php_lib_dir"/php.ini-production.cli ]; then
       sudo cp "$php_lib_dir"/php.ini-production.cli "$ini_dir"/php.ini
@@ -317,7 +350,19 @@ setup_php() {
     exit 1
   fi
   ext_dir="/usr/$(grep -Po "extension_dir=..[^/]*/\K[^'\"]*" "$php_config")"
+  if [[ "$ts" = zts && "${ext_dir%-asan}" != *-zts ]] || [[ -n "$asan" && "$ext_dir" != *-asan ]]; then
+    add_log "$cross" "PHP" "Could not setup the requested PHP $version build"
+    exit 1
+  fi
   ini_dir="$(php_ini_path)"
+  # NTS and ZTS share the module INI but use different extension directories.
+  local turbo_ini="$ini_dir/../mods-available/phpstan_turbo.ini"
+  if [ -f "$turbo_ini" ]; then
+    if grep -q '^extension=/usr/lib/php/' "$turbo_ini"; then
+      sudo sed -Ei 's@^extension=/usr/lib/php/[^/]+/phpstan_turbo\.so$@extension=phpstan_turbo.so@' "$turbo_ini"
+    fi
+    [ -f "$ext_dir/phpstan_turbo.so" ] || sudo phpdismod -v "$version" phpstan_turbo
+  fi
   scan_dir="$ini_dir"/conf.d
   pecl_file="$scan_dir"/99-pecl.ini
   semver="$(php_semver)"
@@ -334,18 +379,17 @@ setup_php() {
 }
 
 # Variables
-version=${1:-'8.5'}
+version=${1:-'8.6'}
 ini=${2:-'production'}
 src=${0%/*}/..
 debconf_fix="DEBIAN_FRONTEND=noninteractive"
-apt_install="sudo $debconf_fix apt-fast install -y --no-install-recommends"
 scripts="$src"/scripts
 
 add_sudo >/dev/null 2>&1
-link_apt_fast >/dev/null 2>&1
+set_apt_install >/dev/null 2>&1
 
+# shellcheck source=/dev/null
 . /etc/os-release
-# shellcheck source=.
 . "${scripts:?}"/unix.sh
 . "${scripts:?}"/tools/ppa.sh
 . "${scripts:?}"/tools/add_tools.sh

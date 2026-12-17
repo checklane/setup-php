@@ -168,8 +168,12 @@ patch_brew() {
 # Function to update dependencies.
 update_dependencies() {
   if ! [ -e /tmp/update_dependencies ]; then
-    for repo in "$brew_repo" "${core_repo:?}"; do
-      if [ -e "$repo" ]; then
+    local repos=("$brew_repo")
+    if [ -n "${HOMEBREW_NO_INSTALL_FROM_API:-}" ]; then
+      repos+=("${core_repo:?}")
+    fi
+    for repo in "${repos[@]}"; do
+      if [ -d "$repo" ]; then
         git_retry -C "$repo" fetch origin main && git -C "$repo" reset --hard origin/main || return $?
       fi
     done
@@ -182,7 +186,9 @@ update_dependencies() {
 get_brewed_php() {
   cellar="$brew_prefix"/Cellar
   php_cellar="$cellar"/php
-  if [ -d "$cellar" ] && ! [[ "$(find "$cellar" -maxdepth 1 -name "php@$version*" | wc -l 2>/dev/null)" -eq 0 ]]; then
+  if [ -z "$php_config" ] || grep -Eq -- '--enable-((maintainer-)?zts|debug)' "$php_config"; then
+    echo 'false'
+  elif [ -d "$cellar" ] && ! [[ "$(find "$cellar" -maxdepth 1 -name "php@$version*" | wc -l 2>/dev/null)" -eq 0 ]]; then
     php_semver
   elif [ -d "$php_cellar" ] && ! [[ "$(find "$php_cellar" -maxdepth 1 -name "$version*" | wc -l 2>/dev/null)" -eq 0 ]]; then
     php_semver
@@ -198,7 +204,7 @@ setup_cached_versions() {
 }
 
 # Function to setup PHP 5.6 and newer using Homebrew.
-add_php() {
+add_php() (
   local exit_code php_alias
   action=$1
   existing_version=$2
@@ -236,7 +242,7 @@ add_php() {
     }
   fi
   brew link --force --overwrite "$php_keg" || (sudo chown -R "$(id -un)":"$(id -gn)" "$brew_prefix" && brew link --force --overwrite "$php_keg")
-}
+)
 
 # Function to get formula suffix
 get_php_formula_suffix() {
@@ -264,6 +270,7 @@ add_php_config() {
   elif [ "$ini" = "none" ]; then
     echo '' | sudo tee "${ini_file[@]}" >/dev/null 2>&1
   fi
+  sudo rm -f /tmp/php"${version:?}"_extensions
 }
 
 # Function to get scan directory.
@@ -284,9 +291,8 @@ self_hosted_helper() {
 setup_php() {
   step_log "Setup PHP"
   php_config="$(command -v php-config 2>/dev/null)"
-  update=true
   check_pre_installed
-  existing_version=$([ "$(uname -m)" != "x86_64" ] && get_brewed_php || echo false)
+  existing_version=$([[ "${update:?}" = false || "$(uname -m)" != "x86_64" ]] && get_brewed_php || echo false)
   status="Found"
   if [[ "$version" =~ ${old_versions:?} ]]; then
     run_script "php5-darwin" "${version/./}" >/dev/null 2>&1
@@ -329,7 +335,7 @@ setup_php() {
 }
 
 # Variables
-version=${1:-'8.5'}
+version=${1:-'8.6'}
 ini=${2:-'production'}
 src=${0%/*}/..
 php_formula=shivammathur/php/php@"$version"
@@ -337,13 +343,12 @@ scripts="$src"/scripts
 ext_tap=shivammathur/homebrew-extensions
 php_tap=shivammathur/homebrew-php
 export HOMEBREW_CHANGE_ARCH_TO_ARM=1
+export HOMEBREW_DEVELOPER=1
 export HOMEBREW_NO_AUTO_UPDATE=1
 export HOMEBREW_NO_ENV_HINTS=1
 export HOMEBREW_NO_INSTALL_CLEANUP=1
 export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-export HOMEBREW_NO_INSTALL_FROM_API=1
 
-# shellcheck source=.
 . "${scripts:?}"/unix.sh
 . "${scripts:?}"/tools/brew.sh
 . "${scripts:?}"/tools/retry.sh

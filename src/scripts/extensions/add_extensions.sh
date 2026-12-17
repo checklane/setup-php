@@ -1,6 +1,6 @@
 # Function to log result of installing extension.
 add_extension_log() {
-  if check_extension ${1%%-*}; then
+  if check_extension "${1%%-*}"; then
     add_log "${tick:?}" "$1" "$2"
   else
     add_log "${cross:?}" "$1" "${3:-Could not install $1 on PHP ${semver:?}}"
@@ -64,7 +64,8 @@ enable_extension() {
         priority="${3:-20}";
         mod_priority_line="$(grep -E "^$1=" "${src:?}/configs/mod_priority")";
         [ -n "$mod_priority_line" ] && priority=$(echo "$mod_priority_line" | cut -d'=' -f 2)
-        (echo "; priority=$priority"; echo "$2=${ext_dir:?}/$1.so") | sudo tee "$mod" >/dev/null
+        local module="${4:-${ext_dir:?}/$1.so}"
+        (echo "; priority=$priority"; echo "$2=$module") | sudo tee "$mod" >/dev/null
       fi
       sudo phpenmod -v "$version" "$1" >/dev/null 2>&1
     else
@@ -165,19 +166,54 @@ add_extension() {
 # Function to get the PECL version of an extension.
 get_pecl_version() {
   local extension=$1
-  states=("stable" "rc" "preview" "beta" "alpha" "snapshot")
-  stability="$(echo "$2" | grep -m 1 -Eio "($(IFS='|' ; echo "${states[*]}"))")"
-  IFS=' ' read -r -a states <<< "$(echo "${states[@]}" | grep -Eo "$stability.*")"
+  local requested=${2:-stable}
+  local states=("stable" "rc" "preview" "beta" "alpha" "devel" "snapshot")
+  local curl_opts=("${curl_opts[@]}" --fail)
+  local stability major_version response pecl_version pattern
+  response=$(get -s -n "" "https://pecl.php.net/rest/r/$extension/allreleases.xml") || response=
+  if [[ "$requested" =~ ^[0-9] ]]; then
+    # Preserve exact pins and PECL's case-sensitive archive directory names.
+    pecl_version=$(echo "$response" | grep -Fio "<v>$requested</v>" | head -n 1 | cut -d '>' -f 2 | cut -d '<' -f 1)
+    echo "${pecl_version:-$requested}"
+    return
+  fi
+  requested="$(echo "$requested" | tr '[:upper:]' '[:lower:]')"
+  # Only relax stable when the complete PECL release list contains no stable release.
+  if [[ "$requested" = stable && "$response" = *'<r>'*'</r>'*'</a>'* ]] && ! grep -Fqi '<s>stable</s>' <<< "$response"; then
+    requested=snapshot
+  fi
+  [[ " ${states[*]} " = *" $requested "* ]] || return 0
+  IFS=' ' read -r -a states <<< "$(echo "${states[@]}" | grep -Eo ".*$requested")"
+  stability="$(IFS='|' ; echo "${states[*]}")"
   major_version=${3:-'[0-9]+'}
-  pecl_rest='https://pecl.php.net/rest/r/'
-  response=$(get -s -n "" "$pecl_rest$extension"/allreleases.xml)
-  for state in "${states[@]}"; do
-    pecl_version=$(echo "$response" | grep -m 1 -Eio "($major_version\.[0-9]+\.[0-9]+${state}[0-9]+<)" | cut -d '<' -f 1)
-    [ -z "$pecl_version" ] && pecl_version=$(echo "$response" | grep -m 1 -Eio "v>(.*)<\/v>.*$state<" | grep -m 1 -Eo "($major_version\.[0-9]+\.[0-9]+.*)<" | cut -d '<' -f 1)
-    [ -n "$pecl_version" ] && break;
-  done
-  [ -z "$pecl_version" ] && pecl_version=$(echo "$response" | grep -m 1 -Eo "($major_version\.[0-9]+\.[0-9]+)<" | cut -d '<' -f 1)
-  echo "$pecl_version"
+  pattern="v>($major_version\.[0-9]+(\.[0-9]+)?)[^<]*</v>[[:space:]]*<s>($stability)<"
+  if [[ "$requested" = rc || "$requested" = preview ]]; then
+    pattern="$pattern|v>($major_version\.[0-9]+(\.[0-9]+)?)($stability)[0-9]*<"
+  fi
+  # PECL orders releases by version, so select the first acceptable state.
+  echo "$response" | grep -Eio "$pattern" | head -n 1 | cut -d '>' -f 2 | cut -d '<' -f 1
+}
+
+# Install a prebuilt extension with PIE and enable it for the selected PHP.
+pie_install() {
+  [ -n "${pie_path:-}" ] || return 1
+  local extension=$1 package=$2
+  local pie_args=(install "$package" --no-interaction --skip-enable-extension --no-build-tools-check --no-system-dependencies-check
+    "--with-php-config=${php_config:?}" --suppress-download-url-method=composer-default
+    --suppress-download-url-method=pre-packaged-source --make-parallel-jobs=1)
+  # Use the runner's Composer authentication without writing to its cache as root.
+  # Skip VCS version detection for PIE's own project and system library scans for prebuilt binaries.
+  sudo COMPOSER_HOME="${composer_home:?}" COMPOSER_CACHE_DIR=/dev/null COMPOSER_ROOT_VERSION=1.0.0 PKG_CONFIG_LIBDIR=/dev/null PKG_CONFIG_PATH= \
+    "$(command -v php)" "$pie_path" "${pie_args[@]}" || return 1
+  sudo rm -f /tmp/php"${version:?}"_extensions
+  # Resolve prebuilt modules against the active PHP build when sharing an INI.
+  enable_extension "$extension" extension '' "$extension.so" || return 1
+  check_extension "$extension"
+}
+
+# Use the source installer on PHP 8.4 and above so extensions can be patched.
+pecl_uses_source() {
+  [[ $(printf "%s\n%s" "${version:?}" "8.3" | sort -V | head -n1) != "$version" ]]
 }
 
 # Function to install PECL extensions and accept default options
@@ -186,11 +222,12 @@ pecl_install() {
   local prefix=${2:-extension}
   add_pecl >/dev/null 2>&1
   disable_extension_helper "${extension%-*}" >/dev/null 2>&1
-  # Compare version with 8.3 so it runs only on 8.4 and above
-  # Install using the source interface as it allows for patching.
-  if [[ $(printf "%s\n%s" "${version:?}" "8.3" | sort -V | head -n1) != "$version" ]]; then
+  if pecl_uses_source; then
     extension_version=${extension##*-};
-    [ "$extension_version" = "${extension%-*}" ] &&  extension_version=$(get_pecl_version "$extension" "stable")
+    if [ "$extension_version" = "${extension%-*}" ]; then
+      extension_version=$(get_pecl_version "$extension" "stable")
+      [ -n "$extension_version" ] || return 1
+    fi
     add_extension_from_source "${extension%-*}" https://pecl.php.net "${extension%-*}" "${extension%-*}" "$extension_version" "$prefix" pecl
     check_extension "${extension%-*}" && return 0 || return 1;
   else
@@ -212,12 +249,31 @@ pecl_install() {
   fi
 }
 
+# PHP's build header lists bundled modules even when packaged as shared extensions.
+is_bundled_extension() {
+  if ! shared_extension "$1"; then
+    php -n -r "exit(extension_loaded(\$argv[1]) ? 0 : 1);" -- "$1" >/dev/null 2>&1
+    return
+  fi
+  grep -Fiqw "COMPILE_DL_$1" "$("${php_config:?}" --include-dir)/main/php_config.h" 2>/dev/null || return 1
+
+  # A shared module such as zip can also have independent releases on PECL.
+  local ext_version
+  ext_version=$(php -n -d display_startup_errors=0 -d "$2=$1" -r "echo phpversion(\$argv[1]);" -- "$1" 2>/dev/null)
+  [[ "$ext_version" = "${semver:?}" || "$ext_version" != *.* ]] ||
+    ! get -s -n "" "https://pecl.php.net/rest/r/$1/allreleases.xml" | grep -Fiq "<v>$ext_version</v>"
+}
+
 # Function to install a specific version of PECL extension.
 add_pecl_extension() {
   local extension=$1
   local pecl_version=$2
   local prefix=$3
-  if [[ $pecl_version =~ .*(alpha|beta|rc|snapshot|preview).* ]]; then
+  if is_bundled_extension "$extension" "$prefix"; then
+    add_extension "$extension" "$prefix"
+    return
+  fi
+  if [[ $pecl_version =~ (alpha|beta|rc|snapshot|preview|devel) ]]; then
     pecl_version=$(get_pecl_version "$extension" "$pecl_version")
   fi
   # Cache versioned extensions using suffixless copies in extension_dir.
@@ -233,13 +289,30 @@ add_pecl_extension() {
   else
     [ -n "$pecl_version" ] && sudo rm -f "${ext_dir:?}/$extension-$pecl_version"
     [ -n "$pecl_version" ] && pecl_version="-$pecl_version"
-    pecl_install "$extension$pecl_version" || ( [ "${fail_fast:?}" = "false" ] && add_extension "$extension" "$(get_extension_prefix "$extension")" >/dev/null 2>&1)
-    extension_version="$(php -r "echo phpversion('$extension');")"
+    if ! pecl_install "$extension$pecl_version" "$prefix"; then
+      [ "${fail_fast:?}" = "true" ] && add_log "${cross:?}" "$extension$pecl_version" "Could not install $extension$pecl_version on PHP ${semver:?}"
+      (add_extension "$extension" "$(get_extension_prefix "$extension")" >/dev/null 2>&1)
+    fi
+    if ! extension_version="$(php -d display_errors=0 -d display_startup_errors=0 -r "echo phpversion('$extension'); exit(extension_loaded('$extension') ? 0 : 1);" 2>/dev/null)"; then
+      add_log "${cross:?}" "$extension" "Could not install $extension on PHP ${semver:?}"
+      return
+    fi
+    if [ -n "$pecl_version" ] && [ "${extension_version/-/}" != "${pecl_version#-}" ]; then
+      # phpversion() can differ from the release. Unlike a direct archive download,
+      # pecl install -f can substitute the latest release for an invalid pin.
+      if [ "$fail_fast" = "true" ] && ! pecl_uses_source &&
+        ! sudo pecl list 2>/dev/null | awk '{print $1 "-" $2}' | grep -Fixq "$extension$pecl_version"; then
+        add_log "${cross:?}" "$extension-$extension_version" "Installed and enabled, but $extension$pecl_version was requested"
+      fi
+      add_log "!" "$extension-$extension_version" "Installed and enabled, but $extension$pecl_version was requested"
+      echo "::warning::Installed $extension-$extension_version, but $extension$pecl_version was requested"
+      return
+    fi
     if [ -n "$pecl_version" ] && [ "${extension_version/-/}" = "${pecl_version#-}" ]; then
-      sudo cp "${ext_dir:?}/$extension.so" "${ext_dir:?}/$extension-$extension_version" 2>/dev/null || true
+      sudo cp "${ext_dir:?}/$extension.so" "${ext_dir:?}/$extension$pecl_version" 2>/dev/null || true
     fi
     [ -n "$extension_version" ] && extension_version="-$extension_version"
-    add_extension_log "$extension$extension_version" "Installed and enabled"
+    add_log "${tick:?}" "$extension$extension_version" "Installed and enabled"
   fi
 }
 
@@ -248,7 +321,15 @@ add_unstable_extension() {
   local extension=$1
   local stability=$2
   local prefix=$3
+  if is_bundled_extension "$extension" "$prefix"; then
+    add_extension "$extension" "$prefix"
+    return
+  fi
   pecl_version=$(get_pecl_version "$extension" "$stability")
+  if [ -z "$pecl_version" ]; then
+    add_log "${cross:?}" "$extension-$stability" "No release found with minimum stability $stability"
+    return
+  fi
   add_pecl_extension "$extension" "$pecl_version" "$prefix"
 }
 
